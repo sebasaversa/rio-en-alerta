@@ -2,7 +2,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createBotCore } = require('../bot-core');
 const { alertStateFromChat, normalizeAlertPreferences, normalizeAlertState } = require('../alert-machine');
-const forecastFixture = require('./fixtures/ina-forecast.json');
 
 class InMemoryRepository {
   constructor(initialChats = []) {
@@ -132,7 +131,7 @@ function createFixture(overrides = {}) {
       value: 0.95,
       date: '2026-08-14T14:00:00Z',
     })),
-    getForecast: overrides.getForecast ?? (async () => ({ data: [] })),
+    getForecast: overrides.getForecast ?? (async () => ({ rows: [], issuedAt: null })),
     getHistory: overrides.getHistory ?? (async () => ({ data: [] })),
     logger: {
       info: (message, context) => logs.info.push({ message, context }),
@@ -218,10 +217,54 @@ test('configura avisos individuales mediante comando y botones', async () => {
   assert.equal(fixture.repository.chats.get('25').lastCommand, '/avisos');
 });
 
-test('muestra rango diario en pronóstico y respeta el rango solicitado de historial', async () => {
+test('muestra día, hora argentina y máximo central por comando y botón', async () => {
+  const fixture = createFixture({
+    getForecast: async () => ({
+      rows: [
+        { date: '2026-08-14T17:00:00.000Z', value: 0.44 },
+        { date: '2026-08-15T02:00:00.000Z', value: 2.07 },
+        { date: '2026-08-15T04:30:00.000Z', value: 0.96 },
+      ],
+      issuedAt: null,
+    }),
+  });
+
+  await fixture.bot.processUpdate(update(30, '/pronostico'));
+  const commandMessage = fixture.messages.at(-1).text;
+  assert.match(commandMessage, /Pronóstico central del INA — San Fernando/);
+  assert.match(commandMessage, /vie.*14.*23:00 ART — máx\. esperado \*2,07 m\* · mín\. \*0,44 m\*/);
+  assert.match(commandMessage, /sáb.*15.*01:30 ART — máx\. esperado \*0,96 m\*/);
+
+  const result = await fixture.bot.processUpdate({
+    update_id: 2,
+    callback_query: {
+      id: 'callback-pronostico',
+      data: 'cmd:pronostico',
+      from: { id: 30 },
+      message: { chat: { id: 30 } },
+    },
+  });
+  assert.deepEqual(result, { processed: true, ok: true });
+  assert.deepEqual(fixture.callbacks, ['callback-pronostico']);
+  assert.equal(fixture.messages.at(-1).text, commandMessage);
+});
+
+test('informa que el pronóstico no está disponible si faltan filas vigentes o falla el INA', async () => {
+  for (const getForecast of [
+    async () => ({ rows: [], issuedAt: null }),
+    async () => ({ rows: [{ date: '2026-08-14T02:00:00.000Z', value: 1 }], issuedAt: null }),
+    async () => { throw new Error('INA no disponible'); },
+  ]) {
+    const fixture = createFixture({ getForecast });
+    const result = await fixture.bot.processUpdate(update(30, '/pronostico'));
+    assert.deepEqual(result, { processed: true, ok: true });
+    assert.match(fixture.messages.at(-1).text, /pronóstico del INA no está disponible/);
+  }
+});
+
+test('respeta el rango solicitado de historial', async () => {
   const requestedDays = [];
   const fixture = createFixture({
-    getForecast: async () => forecastFixture,
     getHistory: async (days) => {
       requestedDays.push(days);
       return { data: [
@@ -232,9 +275,6 @@ test('muestra rango diario en pronóstico y respeta el rango solicitado de histo
       ] };
     },
   });
-
-  await fixture.bot.processUpdate(update(30, '/pronostico'));
-  assert.match(fixture.messages.at(-1).text, /mín\. \*0,44 m\* · máx\. \*2,07 m\*/);
 
   await fixture.bot.processUpdate(update(30, '/historial 7d', 2));
   assert.deepEqual(requestedDays, [7]);

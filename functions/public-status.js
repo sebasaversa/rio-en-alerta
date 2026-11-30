@@ -1,3 +1,4 @@
+const { CENTRAL_FORECAST_KIND } = require('./ina-forecast.mjs');
 const { compactPublicRows, filterCompactRows } = require('./public-cache');
 const { classifySpeed } = require('./velocity');
 
@@ -20,6 +21,7 @@ function buildCachedSeries(data, days = null) {
 function buildPublicStatusPayload(velocityData, { forecast = null, histories = [], days = 7 } = {}) {
   const current = velocityData?.current;
   if (!current?.observedAt || !Number.isFinite(Number(current.currentLevel))) return null;
+  const centralForecast = forecast?.kind === CENTRAL_FORECAST_KIND ? buildCachedSeries(forecast) : null;
   return {
     station: { siteCode: 52, name: 'San Fernando', river: 'Río Luján' },
     officialLevels: { alert: 3, evacuation: 3.5 },
@@ -31,7 +33,9 @@ function buildPublicStatusPayload(velocityData, { forecast = null, histories = [
     calculatedAt: timestampIso(velocityData?.calculatedAt),
     updatedAt: timestampIso(velocityData?.updatedAt),
     source: 'hourly-cache',
-    forecast: buildCachedSeries(forecast),
+    forecast: centralForecast?.rows.length
+      ? { ...centralForecast, kind: CENTRAL_FORECAST_KIND }
+      : null,
     histories: histories.map((history) => ({
       siteCode: Number(history.siteCode),
       ...buildCachedSeries(history, days),

@@ -5,7 +5,6 @@ const STATION = Object.freeze({
   river: 'Río Luján',
 });
 
-const FORECAST = Object.freeze({ seriesId: 26202, calId: 432 });
 const API_BASE = 'https://alerta.ina.gob.ar/pub/datos';
 const MAX_THRESHOLD = 6;
 const DEFAULT_THRESHOLD = 2.5;
@@ -36,25 +35,6 @@ function stationObservationUrl(station, now = new Date(), days = 3) {
   });
 }
 
-function forecastUrl(now = new Date(), days = 5) {
-  const end = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
-  return buildInaUrl('datosProno', {
-    timeStart: dateParam(now),
-    timeEnd: dateParam(end),
-    seriesId: FORECAST.seriesId,
-    calId: FORECAST.calId,
-    siteCode: STATION.siteCode,
-    varId: STATION.varId,
-    all: 'false',
-    format: 'json',
-  });
-}
-
-function forecastIssuedAt(payload) {
-  const value = payload?.responseHeader?.forecastdate;
-  return typeof value === 'string' && value ? value : null;
-}
-
 function parseDate(value) {
   if (!value) return null;
   const normalized = typeof value === 'string' && !/[zZ]|[+-]\d\d:?\d\d$/.test(value)
@@ -81,19 +61,6 @@ function normalizeRows(payload) {
 
 function currentObservation(payload) {
   return normalizeRows(payload).at(-1) ?? null;
-}
-
-function dailyMaximums(payload, limit = 5) {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Argentina/Buenos_Aires',
-  });
-  const grouped = new Map();
-  for (const row of normalizeRows(payload)) {
-    const key = formatter.format(parseDate(row.date));
-    const current = grouped.get(key);
-    if (!current || row.value > current.value) grouped.set(key, row);
-  }
-  return [...grouped.values()].slice(0, limit);
 }
 
 function dailyRanges(payload, limit = 30, { latest = false } = {}) {
@@ -139,14 +106,10 @@ function parseThreshold(argument) {
 module.exports = {
   API_BASE,
   DEFAULT_THRESHOLD,
-  FORECAST,
   MAX_THRESHOLD,
   STATION,
   currentObservation,
-  dailyMaximums,
   dailyRanges,
-  forecastIssuedAt,
-  forecastUrl,
   historyRangeDays,
   normalizeCommand,
   normalizeRows,

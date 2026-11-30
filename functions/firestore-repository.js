@@ -1,3 +1,4 @@
+const { CENTRAL_FORECAST_KIND } = require('./ina-forecast.mjs');
 const { DEFAULT_THRESHOLD } = require('./lib');
 const {
   alertStateFromChat,
@@ -179,7 +180,12 @@ function createFirestoreRepository({ db, FieldValue }) {
   }
 
   async function setPublicForecast(rows, issuedAt = null) {
-    await forecastRef.set({ rows, issuedAt, updatedAt: FieldValue.serverTimestamp() });
+    await forecastRef.set({
+      kind: CENTRAL_FORECAST_KIND,
+      rows,
+      issuedAt,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
   }
 
   async function mergePublicHistory(siteCode, incomingRows, now = new Date()) {
