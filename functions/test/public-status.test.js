@@ -16,19 +16,36 @@ test('construye el estado público desde la última medición guardada', (t) => 
   }, {
     days: 7,
     forecast: {
+      kind: 'ina-main-v1',
       rows: [{ d: '2026-08-16T12:00:00Z', v: 1.2 }],
       updatedAt: new Date('2026-08-15T03:00:00Z'),
-      issuedAt: '2026-08-15T09:00:00',
+      issuedAt: '2026-08-15T09:00:00.000Z',
     },
     histories: [{ siteCode: 52, rows: [{ d: '2026-08-14T22:45:00Z', v: 0.93 }], updatedAt: new Date('2026-08-15T03:00:00Z') }],
   });
   assert.equal(payload.current.currentLevel, 0.93);
   assert.equal(payload.source, 'hourly-cache');
   assert.equal(payload.updatedAt, '2026-08-14T23:00:00.000Z');
-  assert.equal(payload.forecast.rows[0].v, 1.2);
-  assert.equal(payload.forecast.issuedAt, '2026-08-15T09:00:00');
+  assert.deepEqual(payload.forecast, {
+    kind: 'ina-main-v1',
+    rows: [{ d: '2026-08-16T12:00:00Z', v: 1.2 }],
+    updatedAt: '2026-08-15T03:00:00.000Z',
+    issuedAt: '2026-08-15T09:00:00.000Z',
+  });
   assert.equal(payload.histories[0].siteCode, 52);
   assert.equal(payload.histories[0].updatedAt, '2026-08-15T03:00:00.000Z');
+});
+
+test('omite pronósticos cacheados anteriores al cambio de fuente o sin filas válidas', () => {
+  const velocityData = { current: { observedAt: '2026-08-14T22:45:00Z', currentLevel: 0.93 } };
+  const rows = [{ d: '2026-08-16T12:00:00Z', v: 1.2 }];
+  for (const forecast of [
+    { rows },
+    { kind: 'otro-pronostico', rows },
+    { kind: 'ina-main-v1', rows: [{ d: 'fecha inválida', v: 1.2 }] },
+  ]) {
+    assert.equal(buildPublicStatusPayload(velocityData, { forecast }).forecast, null);
+  }
 });
 
 test('no publica un cache sin fecha o altura válida', () => {
@@ -95,4 +112,12 @@ test('expresa claramente cuánto tiempo pasó desde la última medición', async
   assert.equal(formatObservationAge('2026-08-15T03:00:00Z', now), '45 minutos');
   assert.equal(formatObservationAge('2026-08-15T01:00:00Z', now), '2 horas');
   assert.equal(formatObservationAge('2026-08-13T01:00:00Z', now), '2 días');
+});
+test('la web descarta un pronóstico de un backend anterior aunque parezca tener fechas válidas', async () => {
+  const { normalizeCachedForecast } = await import('../../src/public-status.mjs');
+  const rows = [{ d: '2026-12-03T04:00:00.000Z', v: 3.56217 }];
+  assert.equal(normalizeCachedForecast({ rows }), null);
+  assert.deepEqual(normalizeCachedForecast({ kind: 'ina-main-v1', rows }).rows, [
+    { date: '2026-12-03T04:00:00.000Z', value: 3.56217 },
+  ]);
 });

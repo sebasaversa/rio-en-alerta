@@ -1,9 +1,13 @@
 import { buildHistoryCsv, historyChartRows, historyCsvFilename } from "./history.mjs";
 import { MIN_VIEWPORT_SPAN, isFullViewport, nearestRow, niceScale, normalizeViewport, panViewport, viewportTimestamps, zoomViewport } from "./chart-viewport.mjs";
-import { formatObservationAge, normalizeCachedSeriesRows, observationsFromPublicStatus } from "./public-status.mjs";
+import { formatObservationAge, normalizeCachedForecast, normalizeCachedSeriesRows, observationsFromPublicStatus } from "./public-status.mjs";
+import { dailyCentralForecast, forecastUrl, parseCentralForecast } from "./ina-forecast.mjs";
 
 const API_BASE = "https://alerta.ina.gob.ar/pub/datos";
 const DAY_MS = 24 * 60 * 60 * 1000;
+const ARGENTINA_TIME_ZONE = "America/Argentina/Buenos_Aires";
+const forecastHour = new Intl.DateTimeFormat("es-AR", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: ARGENTINA_TIME_ZONE });
+const forecastDateTime = new Intl.DateTimeFormat("es-AR", { dateStyle: "medium", timeStyle: "short", hourCycle: "h23", timeZone: ARGENTINA_TIME_ZONE });
 // La API del INA interpreta timeEnd=YYYY-MM-DD como las 00:00 de ese día:
 // sumamos un día para que la ventana incluya las mediciones de hoy hasta ahora.
 const inaTimeEnd = (date) => new Date(date.getTime() + DAY_MS).toISOString().slice(0, 10);
@@ -50,7 +54,7 @@ const elements = {
 };
 
 let thresholds = { alert: 3, evacuation: 3.5 };
-let latest = { current: null, forecast: [], history: [], publicStatus: null };
+let latest = { history: [], publicStatus: null };
 let lastRefreshAt = 0;
 let autoRefreshIntervalId = null;
 const AUTO_REFRESH_MS = 60 * 60 * 1000;
@@ -101,18 +105,7 @@ function formatLevel(value) {
 }
 
 function formatDate(value) {
-  return new Intl.DateTimeFormat("es-AR", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Argentina/Buenos_Aires" }).format(asDate(value));
-}
-
-// A diferencia de las mediciones (UTC sin sufijo), el INA informa la fecha de
-// generación del pronóstico ya en hora local Argentina: se muestra tal cual,
-// sin convertir de huso horario.
-function formatLocalNaiveDate(value) {
-  const [datePart, timePart = "00:00:00"] = String(value).split("T");
-  const [year, month, day] = datePart.split("-").map(Number);
-  const [hour, minute] = timePart.split(":").map(Number);
-  const naiveAsUtc = new Date(Date.UTC(year, month - 1, day, hour, minute));
-  return new Intl.DateTimeFormat("es-AR", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(naiveAsUtc);
+  return new Intl.DateTimeFormat("es-AR", { dateStyle: "medium", timeStyle: "short", timeZone: ARGENTINA_TIME_ZONE }).format(asDate(value));
 }
 
 function formatSigned(value, digits = 2) {
@@ -129,16 +122,14 @@ function formatElapsed(hours) {
 }
 
 function localDateKey(date) {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Argentina/Buenos_Aires" }).format(date);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: ARGENTINA_TIME_ZONE }).format(date);
 }
 
-function dayLabel(date) {
-  const today = new Date();
-  const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  if (localDateKey(date) === localDateKey(today)) return "Hoy";
+function dayLabel(date, now) {
+  const tomorrow = new Date(now.getTime() + DAY_MS);
+  if (localDateKey(date) === localDateKey(now)) return "Hoy";
   if (localDateKey(date) === localDateKey(tomorrow)) return "Mañana";
-  return new Intl.DateTimeFormat("es-AR", { weekday: "short", day: "numeric", month: "short", timeZone: "America/Argentina/Buenos_Aires" }).format(date).replace(".", "");
+  return new Intl.DateTimeFormat("es-AR", { weekday: "short", day: "numeric", month: "short", timeZone: ARGENTINA_TIME_ZONE }).format(date).replace(".", "");
 }
 
 function stateFor(level) {
@@ -156,20 +147,6 @@ function normalizeObservations(payload) {
     }))
     .filter((item) => item.date && Number.isFinite(item.value))
     .sort((a, b) => asDate(a.date) - asDate(b.date));
-}
-
-function normalizeForecast(payload) {
-  const candidates = Array.isArray(payload) ? payload : payload?.data ?? payload?.values ?? payload?.pronosticos ?? [];
-  const rows = Array.isArray(candidates) ? candidates.flatMap((item) => item?.pronosticos ?? item?.values ?? [item]) : [];
-  return rows
-    .map((item) => ({ date: item.timestart ?? item.fecha ?? item.time ?? item.date ?? item.d ?? item[0], value: Number(item.valor ?? item.value ?? item.v ?? item[1]) }))
-    .filter((item) => item.date && Number.isFinite(item.value))
-    .sort((a, b) => asDate(a.date) - asDate(b.date));
-}
-
-function forecastIssuedAt(payload) {
-  const value = payload?.responseHeader?.forecastdate;
-  return typeof value === "string" && value ? value : null;
 }
 
 async function fetchJson(url, label, timeoutMs) {
@@ -210,7 +187,6 @@ function renderCurrent(observations) {
   const previous = observations.at(-2);
   if (!current) throw new Error("La API no devolvió lecturas para esta estación.");
   elements.levelCard.classList.remove("is-loading");
-  latest.current = current;
   const state = stateFor(current.value);
   const delta = previous ? current.value - previous.value : 0;
   const direction = delta > 0.025 ? "↗" : delta < -0.025 ? "↘" : "→";
@@ -323,27 +299,17 @@ async function loadObservedStations(fallbackStatus = latest.publicStatus) {
   elements.stationGrid.innerHTML = cards.join("");
 }
 
-function dailyForecast(forecast, current) {
-  const grouped = new Map();
-  forecast.forEach((item) => {
-    const key = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Argentina/Buenos_Aires" }).format(asDate(item.date));
-    const day = grouped.get(key) ?? [];
-    day.push(item);
-    grouped.set(key, day);
-  });
-  const days = [...grouped.values()].slice(0, 5).map((items) => items.reduce((highest, item) => item.value > highest.value ? item : highest));
-  if (!days.length && current) days.push(current);
-  return days;
-}
-
-function renderForecast(forecast, { cachedAt = null, issuedAt = null } = {}) {
-  const days = dailyForecast(forecast, latest.current);
-  latest.forecast = days;
-  showCachedDataNote(elements.forecastCacheNote, cachedAt ? cachedDataMessage("el último pronóstico", cachedAt) : "");
-  elements.forecastIssuedNote.textContent = issuedAt ? `Pronóstico generado por el INA: ${formatLocalNaiveDate(issuedAt)}.` : "";
+function renderForecast(days, now, { issuedAt = null, cacheMessage = "" } = {}) {
+  showCachedDataNote(elements.forecastCacheNote, cacheMessage);
+  elements.forecastIssuedNote.textContent = issuedAt ? `Pronóstico generado por el INA el ${forecastDateTime.format(new Date(issuedAt))}.` : "";
+  if (!days.length) {
+    elements.forecastGrid.innerHTML = `<p class="form-message">El pronóstico no está disponible en este momento.</p>`;
+    return;
+  }
   elements.forecastGrid.innerHTML = days.map((item) => {
+    const date = new Date(item.date);
     const state = stateFor(item.value);
-    return `<article class="forecast-day"><time datetime="${item.date}">${dayLabel(asDate(item.date))}</time><strong>${formatLevel(item.value)} m</strong><small>máximo estimado</small><span class="forecast-state ${state.className}">${state.label}</span></article>`;
+    return `<article class="forecast-day"><time datetime="${item.date}">${dayLabel(date, now)} · ${forecastHour.format(date)}</time><strong>${formatLevel(item.value)} m</strong><small>máximo esperado</small><span class="forecast-state ${state.className}">${state.label}</span></article>`;
   }).join("");
 }
 
@@ -356,7 +322,6 @@ async function refresh() {
   showCurrentLoading();
   const now = new Date();
   const start = new Date(now); start.setDate(start.getDate() - 3);
-  const end = new Date(now); end.setDate(end.getDate() + 5);
   const request = (date) => date.toISOString().slice(0, 10);
   let liveCurrentRendered = false;
   const statusPromise = getPublicStatus().then((payload) => {
@@ -375,11 +340,11 @@ async function refresh() {
     elements.connectionStatus.lastElementChild.textContent = "Datos actualizados";
     return payload;
   });
-  const forecastPromise = getJson("datosProno", {
-    timeStart: request(now), timeEnd: request(end), seriesId: 26202, calId: 432, siteCode: STATION.siteCode, varId: STATION.varId, all: "false", format: "json",
-  }).then((payload) => {
-    renderForecast(normalizeForecast(payload), { issuedAt: forecastIssuedAt(payload) });
-    return payload;
+  const forecastPromise = fetchJson(forecastUrl(now), "El pronóstico del INA", 12000).then((payload) => {
+    const { rows, issuedAt } = parseCentralForecast(payload);
+    const days = dailyCentralForecast(rows, now);
+    if (!days.length) throw new Error("El INA no devolvió un pronóstico válido para San Fernando.");
+    renderForecast(days, now, { issuedAt });
   });
   try {
     const [statusResult, observedResult, forecastResult] = await Promise.allSettled([
@@ -411,14 +376,12 @@ async function refresh() {
     }
     if (forecastResult.status === "rejected") {
       console.error(forecastResult.reason);
-      const cachedForecast = statusResult.status === "fulfilled" ? statusResult.value?.forecast : null;
-      const cachedRows = normalizeCachedSeriesRows(cachedForecast?.rows);
-      if (cachedRows.length) renderForecast(cachedRows, { cachedAt: cachedForecast.updatedAt, issuedAt: cachedForecast.issuedAt });
-      else {
-        showCachedDataNote(elements.forecastCacheNote, "");
-        elements.forecastIssuedNote.textContent = "";
-        elements.forecastGrid.innerHTML = `<p class="form-message">El pronóstico no está disponible en este momento y todavía no hay una copia guardada.</p>`;
-      }
+      const cachedForecast = normalizeCachedForecast(statusResult.value?.forecast);
+      const days = dailyCentralForecast(cachedForecast?.rows ?? [], now);
+      const cacheMessage = cachedForecast?.updatedAt
+        ? `Mostrando el último pronóstico guardado, actualizado hace ${formatObservationAge(cachedForecast.updatedAt)}.`
+        : "Mostrando el último pronóstico guardado.";
+      renderForecast(days, now, days.length ? { cacheMessage, issuedAt: cachedForecast.issuedAt } : {});
     }
     if (observedResult.status === "fulfilled") {
       loadHistory();

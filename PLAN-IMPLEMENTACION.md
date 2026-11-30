@@ -73,8 +73,8 @@ Estado de referencia: 14 de agosto de 2026.
   comando procesado.
 - `[x]` Botones, menu y comandos de pronostico/historial desplegados y
   verificados.
-- `[x]` `/pronostico` resume minima y maxima diaria de los valores publicados
-  por el INA, sin presentar una banda estadistica no documentada.
+- `[x]` `/pronostico` resume minima y maxima diaria de la serie central del INA
+  e informa la hora argentina prevista para la maxima.
 - `[x]` `/historial` acepta `24h`, `7d` y `30d`; los rangos de varios dias se
   resumen por minima y maxima diaria.
 - `[x]` Fixtures versionados de observaciones y pronostico reales del INA
@@ -213,7 +213,7 @@ CSV, XML y GeoJSON. La documentacion oficial describe recursos para listar
 estaciones y variables y consultar series temporales. La API tambien ofrece una
 variante WaterOneFlow/WaterML 1.1 para interoperabilidad hidrologica.
 
-Base actual:
+Base de observaciones:
 
 ```text
 https://alerta.ina.gob.ar/pub/datos
@@ -238,8 +238,13 @@ Consulta observada:
 Consulta de pronostico calibrado:
 
 ```text
-/datosProno&timeStart=YYYY-MM-DD&timeEnd=YYYY-MM-DD&seriesId=26202&calId=432&siteCode=52&varId=2&all=false&format=json
+https://alerta.ina.gob.ar/a5/sim/calibrados?tipo=puntual&estacion_id=52&var_id=2&cal_id=432&includeCorr=true&timestart=YYYY-MM-DD&timeend=YYYY-MM-DD
 ```
+
+La web y el bot seleccionan la serie 26202 con `qualifier=main` de la
+corrida del modelo 432. Agrupan sus horas por fecha en
+`America/Argentina/Buenos_Aires`. La web reconoce las copias guardadas con
+`kind=ina-main-v1` para usar el mismo pronostico cuando el INA no responde.
 
 Estaciones comparativas observadas:
 
@@ -250,8 +255,7 @@ siteCode=53  San Isidro    Rio de la Plata
 varId=2      Altura en metros
 ```
 
-Estas estaciones se consultan exclusivamente mediante `datos`. No alimentan
-`datosProno`, no corrigen el pronostico de San Fernando y no disparan alertas.
+Las tarjetas de estas estaciones muestran sus observaciones del recurso `datos`.
 
 ### Indicador estadistico de velocidad
 
@@ -316,7 +320,7 @@ Comandos del producto:
 /estado      Consultar la altura actual del rio.
 /maximo      Mostrar la altura maxima configurada.
 /maximo 2.50 Cambiar la altura maxima configurada.
-/pronostico  Mostrar minima y maxima previstas por dia.
+/pronostico  Mostrar minima, maxima esperada y hora local de la maxima por dia.
 /historial 24h Mostrar las ultimas mediciones de 24 horas.
 /historial 7d  Resumir minima y maxima de los ultimos 7 dias.
 /historial 30d Resumir minima y maxima de los ultimos 30 dias.
@@ -335,9 +339,8 @@ La semantica debe ser estricta:
 - `/maximo X` acepta valores mayores que cero y hasta seis metros.
 - `/estado` consulta el ultimo valor observado y responde con nombre del rio,
   estacion, altura y, cuando sea posible, fecha de la medicion.
-- `/pronostico` agrupa por dia todos los valores que publica el endpoint
-  calibrado del INA y muestra el menor y el mayor. No los denomina intervalo de
-  confianza porque el contrato publico consultado no identifica esa semantica.
+- `/pronostico` calcula la minima y maxima de la serie central para cada dia
+  argentino y muestra la hora local de la maxima.
 - `/historial` sin argumento equivale a `24h`; solo acepta `24h`, `7d` o `30d`.
 - Los alias viejos no deben mantenerse silenciosamente si generan confusion;
   si se conserva compatibilidad con `/umbral`, debe responderse indicando que
@@ -489,7 +492,7 @@ temporal seleccionada.
 ```text
 INA API
   ├─ datos observados ───────────────┐
-  └─ datosProno ─────────────────────┤
+  └─ a5/sim/calibrados ──────────────┤
                                      ├─ Web GitHub Pages
                                      ├─ Panel Firebase Hosting + Auth
                                      └─ Cloud Functions
@@ -642,8 +645,8 @@ Medicion: 13/08/2026 14:00 ART
 ### `/pronostico`
 
 Consulta el endpoint calibrado del INA y muestra hasta cinco dias. Para cada
-fecha informa el menor y el mayor de todos los valores publicados. El
-pronostico es informativo y nunca dispara una alerta automatica.
+fecha informa el menor y el mayor nivel horario de la serie central, con la
+hora argentina del maximo. Las alertas automaticas usan las mediciones observadas.
 
 ### `/historial`
 

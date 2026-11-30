@@ -15,7 +15,7 @@ suscriptores.
 - El cliente Telegram reintenta errores `429`, `5xx` y fallos de red con
   `retry_after`, backoff exponencial y un presupuesto de espera acotado.
 - El bot ofrece altura actual, máximo personal, pronóstico diario con
-  mínima/máxima, historial de `24h`, `7d` o `30d`, resumen diario opcional y
+  mínima, máxima esperada y hora del pico en Argentina, historial de `24h`, `7d` o `30d`, resumen diario opcional y
   preferencias individuales mediante `/avisos`.
 - Los avisos automáticos distinguen altura máxima, crecida rápida, bajante
   rápida y recuperación. Los tres tipos nuevos son opt-in para usuarios
@@ -76,7 +76,10 @@ La documentación funcional y operativa completa está en
 
 La app consulta la API pública del Sistema de Información Hidrológica del INA
 (SIyAH), usando `siteCode=52`, `varId=2` y el pronóstico calibrado de San
-Fernando. El historial web permite consultar `24h`, `7d`, `30d`, `3 meses`,
+Fernando. La web y Telegram usan la serie central (`main`) del modelo 432,
+serie 26202, para calcular la máxima entre las horas pronosticadas de cada
+día de Argentina. La hora que acompaña a esa máxima también es local.
+El historial web permite consultar `24h`, `7d`, `30d`, `3 meses`,
 `6 meses` o `12 meses`. Para 24 horas se grafican las mediciones individuales;
 para rangos más largos se muestran promedios diarios de las cuatro estaciones,
 calculados en la zona horaria de Argentina. El CSV conserva todas las

@@ -13,6 +13,7 @@ const {
   normalizeAlertPreferences,
 } = require('./alert-machine');
 const { classifySpeed } = require('./velocity');
+const { dailyCentralForecast } = require('./ina-forecast.mjs');
 
 const WEB_URL = 'https://sebasaversa.github.io/rio-en-alerta/';
 
@@ -36,7 +37,7 @@ const HELP_TEXT = [
   '• /estado — consultar la altura actual',
   '• /maximo — ver tu altura máxima',
   '• /maximo 2.50 — cambiar tu altura máxima',
-  '• /pronostico — ver mínimas y máximas previstas',
+  '• /pronostico — ver la hora del máximo previsto de cada día',
   '• /historial 24h — ver las últimas 24 horas',
   '• /historial 7d — resumir los últimos 7 días',
   '• /historial 30d — resumir los últimos 30 días',
@@ -216,18 +217,29 @@ function createBotCore(options) {
   }
 
   async function commandPronostico(chatId) {
-    const days = dailyRanges(await getForecast(), 5);
+    const forecastNow = new Date(now());
+    const forecast = await getForecast(forecastNow).catch((error) => {
+      logger.warn('No se pudo obtener el pronóstico del INA', { error: error.message });
+      return null;
+    });
+    const days = dailyCentralForecast(forecast?.rows ?? [], forecastNow);
     if (!days.length) {
       await sendMessage(chatId, 'El pronóstico del INA no está disponible en este momento.', MAIN_KEYBOARD);
       return;
     }
-    const rows = days.map((row) => {
-      const day = new Intl.DateTimeFormat('es-AR', {
-        weekday: 'short', day: 'numeric', month: 'short', timeZone: 'America/Argentina/Buenos_Aires',
-      }).format(parseDate(row.date));
-      return `• ${day}: mín. *${formatLevel(row.min)} m* · máx. *${formatLevel(row.max)} m*`;
+    const peakTime = new Intl.DateTimeFormat('es-AR', {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+      timeZone: 'America/Argentina/Buenos_Aires',
     });
-    await sendMessage(chatId, [`🔭 *Pronóstico — ${STATION.name}*`, ...rows, '', '_Rango diario de los valores publicados por el INA._'].join('\n'), MAIN_KEYBOARD);
+    const rows = days.map((row) => (
+      `• ${peakTime.format(parseDate(row.date))} ART — máx. esperado *${formatLevel(row.value)} m* · mín. *${formatLevel(row.min)} m*`
+    ));
+    await sendMessage(chatId, [`🔭 *Pronóstico central del INA — ${STATION.name}*`, ...rows].join('\n'), MAIN_KEYBOARD);
   }
 
   async function commandHistorial(chatId, argument) {

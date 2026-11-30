@@ -6,7 +6,8 @@ const { initializeApp } = require('firebase-admin/app');
 const { FieldValue, Timestamp, getFirestore } = require('firebase-admin/firestore');
 const { COMMANDS, MAIN_KEYBOARD, createBotCore } = require('./bot-core');
 const { createFirestoreRepository } = require('./firestore-repository');
-const { STATION, currentObservation, forecastIssuedAt, forecastUrl, observationUrl, stationObservationUrl } = require('./lib');
+const { dailyCentralForecast, forecastUrl, parseCentralForecast } = require('./ina-forecast.mjs');
+const { STATION, currentObservation, observationUrl, stationObservationUrl } = require('./lib');
 const { compactPublicRows, parsePublicHistoryDays } = require('./public-cache');
 const { buildPublicStatusPayload } = require('./public-status');
 const { createTelegramClient } = require('./telegram-client');
@@ -59,6 +60,10 @@ async function getCurrentObservation() {
   return observation;
 }
 
+async function getCentralForecast(now, timeoutMs) {
+  return parseCentralForecast(await getJson(forecastUrl(now), timeoutMs));
+}
+
 function argentinaDateKey(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Argentina/Buenos_Aires',
@@ -71,10 +76,9 @@ async function refreshPublicDataCache(historyDays) {
   const now = new Date();
   const timeoutMs = historyDays >= 365 ? 120000 : 30000;
   const tasks = [
-    getJson(forecastUrl(now), 30000).then(async (payload) => {
-      const rows = compactPublicRows(payload);
-      if (!rows.length) throw new Error('INA no devolvió un pronóstico válido para cachear');
-      await repository.setPublicForecast(rows, forecastIssuedAt(payload));
+    getCentralForecast(now, 30000).then(async ({ rows, issuedAt }) => {
+      if (!dailyCentralForecast(rows, now).length) throw new Error('INA no devolvió un pronóstico vigente para cachear');
+      await repository.setPublicForecast(compactPublicRows(rows), issuedAt);
       return { kind: 'forecast', rowCount: rows.length };
     }),
     ...PUBLIC_STATIONS.map((station) => getJson(stationObservationUrl(station, now, historyDays), timeoutMs).then(async (payload) => {
@@ -100,7 +104,7 @@ const bot = createBotCore({
     logger.warn('No se pudo actualizar el menú de comandos', { error: error.message });
   }),
   getCurrentObservation,
-  getForecast: () => getJson(forecastUrl()),
+  getForecast: getCentralForecast,
   getHistory: (days) => getJson(observationUrl(new Date(), days)),
   logger,
 });
